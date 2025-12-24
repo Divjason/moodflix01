@@ -1,0 +1,800 @@
+<!--
+MoodFlix — Figma 와이어프레임 사양 (업데이트 v4.0)
+=====================================================
+이번 업데이트(요청 반영):
+1) 썸네일 클릭 시 **전용 상세 페이지(#/movie/:id)** 로 이동 (세로형 레이아웃)
+2) GA4/GTM 연동 대비 **공통 이벤트 스키마** 적용: event, page_type, item_id, item_name, ts 등
+3) 상세 페이지에 **좋아요(Like) 버튼** 추가: 로컬 저장 + 이벤트 파라미터 수집
+4) 스크롤 트래킹 훅(25/50/75/100%) 추가(콘솔/데이터레이어 로깅)
+5) 기존 기능(로그인/회원가입 3단계, 페이지네이션, 트레일러=로그인 필요 정책) 유지
+=====================================================
+-->
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MoodFlix — 감정 기반 영화 추천</title>
+  <link rel="preconnect" href="https://image.tmdb.org" />
+  <style>
+    :root{
+      --brand:#ff3158; --dark:#0f1227; --dim:#1a1f3b; --ink:#e9ecff;
+      --chip:#22284f; --card:#151a36; --muted:#aeb6ff;
+      --radius:14px;
+    }
+    *{box-sizing:border-box}
+    html,body{margin:0;padding:0;background:linear-gradient(180deg,var(--dark),#0b0e1f);color:var(--ink);font-family:Inter,Apple SD Gothic Neo,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+    a{color:inherit;text-decoration:none}
+    header{position:sticky;top:0;z-index:20;background:rgba(10,14,35,.8);backdrop-filter:blur(8px);border-bottom:1px solid #1b2146}
+    .wrap{max-width:1200px;margin:0 auto;padding:0 16px}
+    .row{display:flex;align-items:center;gap:12px}
+    .header-bar{height:72px;justify-content:space-between}
+    .logo{font-weight:800;letter-spacing:.5px;display:flex;align-items:center;gap:6px}
+    .logo b{color:var(--brand)}
+    .search{display:flex;gap:8px;align-items:center}
+    .search input{width:280px;max-width:48vw;background:#0e1230;color:var(--ink);border:1px solid #2b3366;padding:10px 12px;border-radius:10px}
+    .btn{background:var(--brand);color:white;border:0;padding:10px 14px;border-radius:10px;font-weight:700;cursor:pointer}
+    .btn.ghost{background:#22284f;color:#e1e6ff}
+    .btn.flat{background:transparent;border:1px solid #2b3366}
+    .chips{display:flex;gap:8px;overflow:auto;padding:10px 0 14px}
+    .chip{background:var(--chip);padding:8px 12px;border-radius:999px;font-weight:600;white-space:nowrap;border:1px solid #313b73;cursor:pointer}
+    .chip.active{background:var(--brand);border-color:var(--brand)}
+    .hero{padding:28px 0 20px}
+    .h1{font-size:28px;font-weight:900;line-height:1.2;margin:0 0 6px}
+    .sub{color:var(--muted);margin:0 0 14px}
+    .actions{display:flex;gap:10px}
+
+    .kpi{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}
+    .pill{background:#0f1436;border:1px solid #273073;color:#cbd3ff;padding:6px 10px;border-radius:999px;font-size:12px}
+
+    .grid{display:grid;grid-template-columns:repeat(5,1fr);gap:14px}
+    @media (max-width:1200px){.grid{grid-template-columns:repeat(4,1fr)}}
+    @media (max-width:992px){.grid{grid-template-columns:repeat(3,1fr)}}
+    @media (max-width:768px){.grid{grid-template-columns:repeat(2,1fr)}}
+    @media (max-width:520px){.grid{grid-template-columns:1fr}}
+
+    .card{background:var(--card);border:1px solid #222a55;border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column;min-height:100%}
+    .poster{width:100%;aspect-ratio:2/3;background:#0c1030;display:grid;place-items:center;color:#5a63a8;cursor:pointer}
+    .card .body{padding:10px 10px 12px;display:flex;flex-direction:column;gap:8px}
+    .title{font-weight:800;font-size:15px}
+    .meta{font-size:12px;color:#b8c1ff;display:flex;gap:8px;align-items:center}
+    .meta .star{color:#ffd369}
+    .card .buttons{display:flex;gap:8px;margin-top:auto}
+
+    .footer{color:#9aa3e6;text-align:center;padding:18px 0;border-top:1px solid #1b2146;margin-top:28px}
+
+    /* Modal */
+    dialog{border:0;border-radius:18px;background:#0b1030;color:var(--ink);padding:0;max-width:920px;width:92vw}
+    .modal-head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid #1c2350}
+    .modal-body{padding:0;position:relative}
+    .x{background:transparent;border:0;color:#cbd3ff;font-size:22px;cursor:pointer}
+    iframe{width:100%;height:min(70vh,520px);border:0;border-bottom-left-radius:18px;border-bottom-right-radius:18px;display:block}
+    .status{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;background:rgba(10,14,35,.6);backdrop-filter:blur(2px);font-weight:700}
+    .status.hidden{display:none}
+    .spinner{width:18px;height:18px;border:3px solid #aab3ff;border-top-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+
+    /* Drawer (보조 정보용: 유지) */
+    .drawer{position:fixed;right:0;top:0;bottom:0;width:min(520px,92vw);background:#0b1030;border-left:1px solid #242c5a;transform:translateX(100%);transition:.25s ease;z-index:40;display:flex;flex-direction:column}
+    .drawer.open{transform:none}
+    .drawer-head{padding:14px 16px;border-bottom:1px solid #1c2350;display:flex;justify-content:space-between;align-items:center}
+    .drawer-body{padding:14px 16px;overflow:auto}
+    .muted{color:#b9c2ff}
+    .tag{display:inline-block;background:#1e2552;border:1px solid #2a3170;padding:4px 8px;border-radius:999px;font-size:12px;margin:0 6px 6px 0}
+    .section{margin:14px 0}
+    .section h4{margin:0 0 8px;font-size:14px}
+    .list{display:flex;flex-wrap:wrap;gap:6px}
+    .chipmini{background:#1a2252;border:1px solid #2a3170;border-radius:999px;padding:4px 8px;font-size:12px}
+    .review{background:#0e1442;border:1px solid #212a66;border-radius:12px;padding:10px;font-size:13px;color:#d7dcff}
+
+    /* Pagination */
+    .pagination{display:flex;gap:8px;justify-content:center;align-items:center;margin:22px 0;flex-wrap:wrap}
+    .page-btn{background:#1a2252;border:1px solid #2a3170;color:#dbe2ff;padding:8px 12px;border-radius:10px;cursor:pointer}
+    .page-btn.active{background:var(--brand);border-color:var(--brand);color:white}
+
+    /* Auth */
+    .auth{max-width:640px;margin:40px auto;background:#0e133a;border:1px solid #242c66;border-radius:16px;padding:18px}
+    .auth h2{margin:0 0 12px}
+    .field{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+    .field input{background:#0e1230;color:var(--ink);border:1px solid #2b3366;padding:10px 12px;border-radius:10px}
+    .auth .row{justify-content:space-between}
+    .steps{display:flex;gap:6px;margin-bottom:12px}
+    .step{flex:1;text-align:center;background:#0f1438;border:1px solid #2a3170;border-radius:10px;padding:8px;font-size:12px;color:#cbd3ff}
+    .step.active{background:var(--brand);border-color:var(--brand);color:#fff}
+    .agreelist{display:flex;flex-direction:column;gap:10px;margin:14px 0}
+    .agree{display:flex;gap:8px;align-items:flex-start}
+
+    /* Detail page (세로형) */
+    #detail{display:none}
+    .detail-wrap{max-width:920px;margin:20px auto;padding:0 16px}
+    .detail-hero{display:flex;gap:16px}
+    .detail-hero img{width:220px;border-radius:12px;border:1px solid #252e66}
+    .detail-meta{display:flex;flex-direction:column;gap:8px}
+    .like{display:flex;align-items:center;gap:8px}
+    .like .btn{padding:8px 12px}
+    .kv{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+    .kv .row{gap:6px}
+    .stack{display:flex;flex-direction:column;gap:12px;margin-top:18px}
+    .divider{border-top:1px solid #1f2758;margin:16px 0}
+      /* --- Extended content for long detail page --- */
+    .backdrop{width:100%;aspect-ratio:16/9;border-radius:18px;background:#0b1030 center/cover no-repeat;border:1px solid #222a55;margin-top:14px}
+    .gallery{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+    @media (max-width:760px){.gallery{grid-template-columns:repeat(2,1fr)}}
+    .gallery img{width:100%;height:100%;object-fit:cover;border-radius:12px;border:1px solid #242c66;cursor:pointer}
+    .rec-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+    @media (max-width:1024px){.rec-grid{grid-template-columns:repeat(4,1fr)}}
+    @media (max-width:760px){.rec-grid{grid-template-columns:repeat(2,1fr)}}
+    .rec-card{background:#0e133a;border:1px solid #242c66;border-radius:12px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column}
+    .rec-card img{width:100%;aspect-ratio:2/3;object-fit:cover}
+    .rec-title{padding:8px;font-size:13px}
+    .promo{background:#0f1436;border:1px solid #232d66;border-radius:16px;padding:18px}
+    .promo h3{margin:0 0 8px}
+    .promo .tagline{color:#cbd3ff;margin:4px 0 12px}
+    .ad{display:grid;place-items:center;border:1px dashed #32408f;background:linear-gradient(135deg,#121740,#0b0f2e);color:#b9c7ff;border-radius:14px;min-height:160px;text-align:center;padding:14px}
+    .ad--wide{min-height:220px}
+    .poster-strip{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(160px,1fr);gap:10px;overflow:auto;padding:6px}
+    .poster-strip img{height:240px;width:auto;border-radius:12px;border:1px solid #242c66;object-fit:cover}
+    .faq{background:#0f1436;border:1px solid #232d66;border-radius:16px;padding:16px}
+    .faq h4{margin:0 0 10px}
+    .faq .q{font-weight:700;margin:8px 0 4px}
+    .faq .a{color:#cfd7ff;line-height:1.7}
+    .editorial p{color:#dfe4ff;opacity:.95;line-height:1.8;margin:10px 0}
+    .spacer{height:40px}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap header-bar row">
+      <a class="logo" href="#/" id="logoBtn">🎬 <b>Mood</b>Flix</a>
+      <div class="row">
+        <div class="search">
+          <input id="q" type="search" placeholder="영화 검색 (제목)" />
+          <button class="btn" id="btnSearch">검색</button>
+        </div>
+        <a class="btn flat" href="#/login" id="btnLogin">로그인</a>
+        <a class="btn" href="#/signup" id="btnSignup">회원가입</a>
+      </div>
+    </div>
+    <div class="wrap">
+      <div class="chips" id="moodChips"></div>
+    </div>
+  </header>
+
+  <main class="wrap" id="home">
+    <section class="hero">
+      <h1 class="h1" id="headline">당신의 감정에 맞춘 오늘의 영화 🎯</h1>
+      <p class="sub">감정을 선택하거나 검색하세요. TMDB 데이터로 추천해 드립니다.</p>
+      <div class="actions">
+        <button class="btn" id="btnToday">오늘의 추천</button>
+        <button class="btn ghost" id="btnFav">내 찜 보기</button>
+      </div>
+    </section>
+
+    <section class="kpi" id="kpi">
+      <span class="pill" id="pillMood">감정: 전체</span>
+      <span class="pill" id="pillCount">결과: 0</span>
+      <span class="pill" id="pillPage">페이지: 1 / 1</span>
+      <span class="pill">언어: ko-KR</span>
+    </section>
+
+    <section id="results" class="grid"></section>
+    <nav id="pagination" class="pagination"></nav>
+
+    <section id="emptyState" class="empty" style="display:none">검색 결과가 없습니다. 다른 감정을 선택해 보세요.</section>
+  </main>
+
+  <!-- Detail Page (세로형) -->
+  <section id="detail">
+    <div class="detail-wrap" id="detailWrap">
+      <!-- 동적 렌더링 -->
+    </div>
+  </section>
+
+  <!-- Auth pages (simple SPA) -->
+  <section id="auth" class="wrap" style="display:none">
+    <div class="auth" id="authBox">
+      <div class="row" style="margin-bottom:10px">
+        <h2 id="authTitle">로그인</h2>
+        <a href="#/" class="btn flat">← 홈으로</a>
+      </div>
+      <div id="authSteps" class="steps" style="display:none">
+        <div class="step" id="st1">1. 약관동의</div>
+        <div class="step" id="st2">2. 정보입력</div>
+        <div class="step" id="st3">3. 완료</div>
+      </div>
+      <div id="authContent"></div>
+    </div>
+  </section>
+
+  <footer class="footer">© 2025 MoodFlix • Demo purpose only • TMDB API 사용 (클라이언트 키 노출은 학습 데모 용도)
+  </footer>
+
+  <!-- Info Modal (logout 등 공용) -->
+  <dialog id="infoModal">
+    <div class="modal-head">
+      <strong id="infoTitle">알림</strong>
+      <button class="x" id="closeInfo">×</button>
+    </div>
+    <div class="modal-body" style="padding:16px">
+      <p id="infoMsg" style="margin:0">메시지</p>
+    </div>
+  </dialog>
+
+  <!-- Trailer Modal (현재는 로그인 필요 정책으로 미사용: 남겨둠) -->
+  <dialog id="trailerModal" style="display:none">
+    <div class="modal-head">
+      <strong id="trailerTitle">Trailer</strong>
+      <button class="x" id="closeModal">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="trailerStatus" class="status hidden"><div class="spinner"></div><span id="statusText">로딩 중…</span></div>
+      <iframe id="ytFrame" src="" allowfullscreen title="YouTube trailer"></iframe>
+    </div>
+  </dialog>
+
+  <!-- Details Drawer (보조) -->
+  <aside class="drawer" id="drawer">
+    <div class="drawer-head">
+      <strong id="drawerTitle">상세 정보</strong>
+      <button class="x" id="closeDrawer">×</button>
+    </div>
+    <div class="drawer-body">
+      <div id="drawerMeta" class="muted" style="margin-bottom:10px"></div>
+      <div id="drawerTags" class="section"></div>
+      <p id="drawerOverview" style="line-height:1.6"></p>
+      <div class="section">
+        <h4>출연</h4>
+        <div id="drawerCast" class="list"></div>
+      </div>
+      <div class="section">
+        <h4>리뷰</h4>
+        <div id="drawerReviews" class="list"></div>
+      </div>
+    </div>
+  </aside>
+
+<script>
+// ====== CONFIG ======
+const TMDB_KEY = "0bc8bd2db453d7413d1c2844ec617b61"; // 데모용(노출 주의)
+const API = "https://api.themoviedb.org/3";
+const IMG = (path) => path ? `https://image.tmdb.org/t/p/w500${path}` : "";
+const LANG = "ko-KR"; const REGION = "KR";
+
+// 감정 → 장르 매핑 (가벼운 예시 매핑)
+const MOODS = [
+  { id:"happy",    label:"Happy",      genre:35 },     // Comedy
+  { id:"romantic", label:"Romantic",   genre:10749 },  // Romance
+  { id:"thrill",   label:"Thrilling",  genre:53 },     // Thriller
+  { id:"adventure",label:"Adventurous",genre:12 },     // Adventure
+  { id:"calm",     label:"Calm",       genre:16 },     // Animation
+  { id:"scary",    label:"Scary",      genre:27 },     // Horror
+  { id:"family",   label:"Family",     genre:10751 }   // Family
+];
+
+// ====== AB Variant (간단) ======
+(function applyAB(){
+  const v = new URL(location.href).searchParams.get("variant") || localStorage.getItem("mf_variant") || "A";
+  localStorage.setItem("mf_variant", v);
+  const headline = document.getElementById("headline");
+  headline.textContent = v==="B" ? "감정으로 고르는 나만의 오늘 영화 🍿" : "당신의 감정에 맞춘 오늘의 영화 🎯";
+})();
+
+// ====== Elements ======
+const moodChips = document.getElementById('moodChips');
+const results = document.getElementById('results');
+const pillMood = document.getElementById('pillMood');
+const pillCount = document.getElementById('pillCount');
+const pillPage = document.getElementById('pillPage');
+const emptyState = document.getElementById('emptyState');
+const pagination = document.getElementById('pagination');
+const q = document.getElementById('q');
+
+// Info modal
+const infoModal = document.getElementById('infoModal');
+const infoMsg = document.getElementById('infoMsg');
+const closeInfo = document.getElementById('closeInfo');
+
+// Drawer (보조)
+const drawer = document.getElementById('drawer');
+const closeDrawer = document.getElementById('closeDrawer');
+const drawerTitle = document.getElementById('drawerTitle');
+const drawerMeta = document.getElementById('drawerMeta');
+const drawerTags = document.getElementById('drawerTags');
+const drawerOverview = document.getElementById('drawerOverview');
+const drawerCast = document.getElementById('drawerCast');
+const drawerReviews = document.getElementById('drawerReviews');
+
+// Detail page
+const pageHome = document.getElementById('home');
+const pageDetail = document.getElementById('detail');
+const detailWrap = document.getElementById('detailWrap');
+
+// ====== Utils / GA4 공통 스키마 ======
+const dataLayer = [];
+function track(event, params={}){
+  const base = {
+    event,
+    page_type: location.hash.startsWith('#/movie/') ? 'movie_detail' : 'home',
+    ts: Date.now(),
+    ...params
+  };
+  dataLayer.push(base); console.log('dataLayer:', base);
+}
+function dl(event, payload){ track(event, payload); } // 호환성 유지
+
+function el(tag, props={}, ...children){
+  const $ = document.createElement(tag);
+  Object.assign($, props);
+  children.forEach(c => $.append(c instanceof Node ? c : document.createTextNode(c)));
+  return $;
+}
+function formatVote(v){ return (v||0).toFixed(1); }
+
+// ====== TMDB Calls ======
+async function tmdb(url){
+  const res = await fetch(url);
+  if(!res.ok) throw new Error("TMDB error");
+  return res.json();
+}
+function discoverByGenre(genre, page=1){
+  const u = `${API}/discover/movie?api_key=${TMDB_KEY}&with_genres=${genre}&language=${LANG}&region=${REGION}&sort_by=popularity.desc&page=${page}`;
+  return tmdb(u);
+}
+function searchMovie(text, page=1){
+  const u = `${API}/search/movie?api_key=${TMDB_KEY}&query=${encodeURIComponent(text)}&language=${LANG}&region=${REGION}&page=${page}`;
+  return tmdb(u);
+}
+function trending(page=1){
+  const u = `${API}/trending/movie/day?api_key=${TMDB_KEY}&language=${LANG}&page=${page}`;
+  return tmdb(u);
+}
+function movieBundle(id){
+  const u = `${API}/movie/${id}?api_key=${TMDB_KEY}&language=${LANG}&append_to_response=videos,credits,reviews,images,recommendations`;
+  return tmdb(u);
+}
+function movieCredits(id){
+  const u = `${API}/movie/${id}/credits?api_key=${TMDB_KEY}&language=${LANG}`;
+  return tmdb(u);
+}
+function movieReviews(id){
+  const u = `${API}/movie/${id}/reviews?api_key=${TMDB_KEY}&language=${LANG}`;
+  return tmdb(u);
+}
+
+// ====== Render (Home) ======
+function renderChips(activeId){
+  moodChips.innerHTML = '';
+  MOODS.forEach(m => {
+    const chip = el('button', {className:`chip ${activeId===m.id?'active':''}`});
+    chip.textContent = m.label; chip.onclick = () => selectMood(m);
+    moodChips.appendChild(chip);
+  });
+}
+
+function navigateToMovie(m){
+  location.hash = '/movie/' + m.id;
+}
+
+function renderMovies(items){
+  results.innerHTML = '';
+  if(!items || !items.length){
+    emptyState.style.display = 'block';
+    pillCount.textContent = '결과: 0';
+    return;
+  }
+  emptyState.style.display = 'none';
+  pillCount.textContent = `결과: ${items.length}`;
+  track('view_item_list', {items: items.slice(0,10).map(x=>({id:x.id,name:x.title}))});
+
+  items.forEach(m => {
+    const card = el('article', {className:'card'});
+    const img = el('img', {className:'poster', alt:m.title, src: IMG(m.poster_path) || '', onerror:(e)=>{e.target.replaceWith(el('div',{className:'poster'},'NO IMAGE'))}});
+    img.onclick = ()=> navigateToMovie(m);
+    const body = el('div', {className:'body'});
+    const title = el('div', {className:'title'}, m.title||m.name||'Untitled');
+    const meta = el('div', {className:'meta'});
+    meta.innerHTML = `<span class="star">★</span> ${formatVote(m.vote_average)} · ${m.release_date||''}`;
+
+    const btns = el('div', {className:'buttons'});
+    const bTrailer = el('button', {className:'btn', onclick:()=>openTrailer(m)}, '트레일러');
+    const bDetail  = el('button', {className:'btn ghost', onclick:()=>navigateToMovie(m)}, '상세');
+    btns.append(bTrailer,bDetail);
+
+    body.append(title, meta, btns);
+    card.append(img, body);
+    card.addEventListener('click', (ev)=>{
+      if(ev.target.tagName==='BUTTON' || ev.target.classList.contains('poster')) return;
+      track('select_content', {item_id:m.id, item_name:m.title});
+    });
+    results.appendChild(card);
+  });
+}
+
+function renderPagination(total_pages){
+  const maxPages = Math.min(10, total_pages||1);
+  pagination.innerHTML = '';
+  const prev = el('button',{className:'page-btn',onclick:()=>goPage(Math.max(1, state.page-1))},'Prev');
+  pagination.appendChild(prev);
+  for(let i=1;i<=maxPages;i++){
+    const b = el('button',{className:`page-btn ${state.page===i?'active':''}`,onclick:()=>goPage(i)}, String(i));
+    pagination.appendChild(b);
+  }
+  const next = el('button',{className:'page-btn',onclick:()=>goPage(Math.min(maxPages, state.page+1))},'Next');
+  pagination.appendChild(next);
+}
+
+// ====== Interactions & State (Home) ======
+const state = { mode:'trending', page:1, genre:null, query:null, total_pages:1 };
+
+async function fetchAndRender(){
+  let data={results:[], total_pages:1};
+  try{
+    if(state.mode==='genre') data = await discoverByGenre(state.genre, state.page);
+    else if(state.mode==='search') data = await searchMovie(state.query, state.page);
+    else data = await trending(state.page);
+  }catch(e){ console.error(e); }
+  renderMovies(data.results||[]);
+  state.total_pages = data.total_pages || 1;
+  pillPage.textContent = `페이지: ${state.page} / ${Math.min(10,state.total_pages)}`;
+  renderPagination(state.total_pages);
+}
+
+function goPage(p){
+  state.page = p; fetchAndRender();
+}
+
+async function selectMood(m){
+  state.mode='genre'; state.genre=m.genre; state.page=1; renderChips(m.id);
+  pillMood.textContent = `감정: ${m.label}`;
+  await fetchAndRender();
+}
+
+async function doSearch(){
+  const text = q.value.trim();
+  if(!text){ q.focus(); return; }
+  state.mode='search'; state.query=text; state.page=1; renderChips(null);
+  pillMood.textContent = `검색: ${text}`;
+  await fetchAndRender();
+}
+
+async function today(){
+  state.mode='trending'; state.page=1; pillMood.textContent = '오늘의 추천'; renderChips(null);
+  await fetchAndRender();
+}
+
+// ====== Trailer Button Policy ======
+function openTrailer(m){
+  // 정책: 트레일러는 로그인 필요 → 로그인 페이지로 이동
+  location.hash = '/login?redirect=trailer&movie='+encodeURIComponent(m.title||m.id);
+}
+
+// ====== Detail Page Renderer ======
+function getLikes(){ try{ return JSON.parse(localStorage.getItem('mf_likes')||'[]'); }catch(e){ return []; } }
+function setLikes(arr){ localStorage.setItem('mf_likes', JSON.stringify(arr)); }
+function isLiked(id){ return getLikes().includes(id); }
+function toggleLike(id){
+  const likes = new Set(getLikes());
+  let liked;
+  if(likes.has(id)){ likes.delete(id); liked=false; }
+  else{ likes.add(id); liked=true; }
+  setLikes([...likes]);
+  return liked;
+}
+
+function bindScrollTracking(){
+  const thresholds = [25,50,75,100];
+  const fired = new Set();
+  function onScroll(){
+    const h = document.documentElement;
+    const percent = Math.round((h.scrollTop/(h.scrollHeight-h.clientHeight))*100);
+    thresholds.forEach(t=>{
+      if(percent>=t && !fired.has(t)){
+        fired.add(t);
+        track('scroll', {page_type:'movie_detail', percent:t});
+      }
+    });
+  }
+  window.removeEventListener('scroll', onScroll); // 보정
+  window.addEventListener('scroll', onScroll, {passive:true});
+}
+
+async function renderDetail(id){
+  pageHome.style.display='none';
+  document.getElementById('auth').style.display='none';
+  pageDetail.style.display='block';
+  detailWrap.innerHTML = '<div class="muted">불러오는 중…</div>';
+
+  try{
+    const d = await movieBundle(id);
+    const yt = (d.videos?.results||[]).find(x=>x.site==='YouTube' && (x.type==='Trailer' || x.type==='Teaser'));
+    const cast = (d.credits?.cast||[]).slice(0,8);
+    const revs = (d.reviews?.results||[]).slice(0,3);
+
+    const likeNow = isLiked(d.id);
+
+    const root = el('div',{});
+    const hero = el('div',{className:'detail-hero'});
+    const poster = el('img',{src:IMG(d.poster_path)||'', alt:d.title, onerror:(e)=>{e.target.style.display='none';}});
+    const meta = el('div',{className:'detail-meta'});
+    const h1 = el('h2',{}, d.title||'Untitled');
+    const sub = el('div',{className:'muted'}, `${d.release_date||'—'} · 평점 ${formatVote(d.vote_average)} / 10`);
+
+    const likeBtn = el('button',{className:'btn', id:'likeBtn'}, likeNow?'♥ 좋아요 취소':'♡ 좋아요');
+    likeBtn.onclick = ()=>{
+      const liked = toggleLike(d.id);
+      likeBtn.textContent = liked ? '♥ 좋아요 취소' : '♡ 좋아요';
+      track('like_movie', {item_id:d.id, item_name:d.title, liked});
+    };
+
+    const trailerBtn = el('button',{className:'btn ghost', onclick:()=>openTrailer({id:d.id,title:d.title})}, '트레일러 보기');
+
+    meta.append(h1, sub, el('div',{className:'like'}, likeBtn, trailerBtn));
+
+    const kv = el('div',{className:'kv'});
+    kv.append(
+      el('div',{}, `장르: ${(d.genres||[]).map(g=>g.name).join(', ')||'—'}`),
+      el('div',{}, `러닝타임: ${d.runtime? d.runtime+'분':'—'}`),
+      el('div',{}, `원어: ${d.original_language||'—'}`)
+    );
+
+    hero.append(poster, meta);
+
+    const stack = el('div',{className:'stack'});
+    stack.append(
+      el('div',{}, d.overview||'상세 설명이 없습니다.'),
+      el('div',{className:'divider'}),
+      el('div',{}, el('strong',{},'출연: '), (cast.map(c=>c.name).join(', ')||'—')),
+      el('div',{className:'divider'}),
+      el('div',{}, el('strong',{},'리뷰: '), revs.length? '' : '리뷰 없음')
+    );
+    revs.forEach(r=>{
+      stack.append(el('div',{className:'review'}, `${r.author||'익명'}: ${(r.content||'').slice(0,200)}${r.content&&r.content.length>200?'…':''}`));
+    });
+
+    root.append(hero, kv, stack);
+
+    /* 4) 갤러리(포스터/스틸컷) */
+    const posters = (d.images?.posters||[]).slice(0,9);
+    const backdrops = (d.images?.backdrops||[]).slice(0,6);
+    const galSec = el('div',{className:'section'});
+    galSec.append(el('h4',{}, '포스터 & 스틸컷'));
+    const gal = el('div',{className:'gallery'});
+    [...posters, ...backdrops].slice(0,12).forEach(img=>{
+      const g = el('img',{src:IMG(img.file_path), alt:'gallery', onclick:()=>track('open_gallery_image',{item_id:d.id,file:img.file_path})});
+      gal.append(g);
+    });
+    galSec.append(gal);
+    root.append(galSec);
+
+    /* 5) 추천 작품 */
+    const recs = (d.recommendations?.results||[]).slice(0,10);
+    const recSec = el('div',{className:'section'});
+    recSec.append(el('h4',{}, '추천 작품'));
+    const recGrid = el('div',{className:'rec-grid'});
+    recs.forEach(r=>{
+      const card = el('div',{className:'rec-card', onclick:()=>{ track('view_recommendation',{from_id:d.id,to_id:r.id}); location.hash = '/movie/'+r.id; }});
+      const rp = el('img',{src:IMG(r.poster_path), alt:r.title});
+      const rt = el('div',{className:'rec-title'}, r.title||'Untitled');
+      card.append(rp, rt);
+      recGrid.append(card);
+    });
+    recSec.append(recGrid);
+    root.append(recSec);
+
+    /* 6) 프로모션 블록 + 광고형 배너 */
+    const promo = el('section',{className:'section promo'});
+    promo.append(
+      el('h3',{}, 'MoodFlix Premium으로 더 정확한 추천 받기'),
+      el('div',{className:'tagline'}, '감정 기반 추천 · AI 큐레이션 · 개인 취향 분석'),
+      el('div',{className:'row'},
+        el('button',{className:'btn',onclick:()=>{ track('promo_click',{slot:'premium_cta'}); showInfo('아직 준비중입니다'); }}, '지금 시작하기'),
+        el('button',{className:'btn ghost',onclick:()=>track('promo_click',{slot:'learn_more'})}, '자세히 보기')
+      )
+    );
+    root.append(promo, el('div',{className:'spacer'}));
+
+    const ad1 = el('div',{className:'ad ad--wide'}, '광고 영역 — 맞춤형 배너 / 스폰서 컨텐츠 노출 예시');
+    root.append(ad1, el('div',{className:'spacer'}));
+
+    /* 7) 확장 포스터 스트립(가로 스크롤) */
+    const stripSec = el('div',{className:'section'});
+    stripSec.append(el('h4',{}, '더 많은 포스터 & 스틸컷'));
+    const strip = el('div',{className:'poster-strip'});
+    const moreImgs = [...posters, ...backdrops, ...posters, ...backdrops].slice(0,30);
+    moreImgs.forEach(im=>{
+      const i = el('img',{src:IMG(im.file_path||d.poster_path), alt:'still', onclick:()=>track('open_gallery_image',{item_id:d.id, file:im.file_path||d.poster_path})});
+      strip.append(i);
+    });
+    stripSec.append(strip);
+    root.append(stripSec);
+
+    /* 8) FAQ 블록 */
+    const faq = el('div',{className:'section faq'});
+    faq.append(
+      el('h4',{}, 'FAQ — 자주 묻는 질문'),
+      el('div',{className:'q'}, 'Q. 좋아요는 어디에 저장되나요?'),
+      el('div',{className:'a'}, 'A. 브라우저 로컬스토리지에 저장됩니다(mf_likes). 기기/브라우저가 바뀌면 동기화되지 않습니다.'),
+      el('div',{className:'q'}, 'Q. 추천 작품은 무엇을 기준으로 하나요?'),
+      el('div',{className:'a'}, 'A. TMDB의 recommendation API 응답을 기반으로 구성됩니다.'),
+      el('div',{className:'q'}, 'Q. 스크롤 이벤트는 어떻게 수집하나요?'),
+      el('div',{className:'a'}, 'A. 25/50/75/100% 지점에서 dataLayer에 이벤트를 푸시합니다.')
+    );
+    root.append(faq);
+
+    /* 9) 에디토리얼 더미 문단(길이 보강) */
+    const longForm = el('div',{className:'section editorial'});
+    longForm.append(el('h4',{}, '에디토리얼 — 작품 해석'));
+    const paragraphs = [
+      '영화는 시대와 장르를 초월해 관객과 감정적 연결을 만든다. 본 작품은 서사 전개와 음악, 촬영의 균형을 통해 관객의 주의를 유지한다.',
+      '캐릭터 아크가 2막에서 정점을 찍으며, 주인공의 선택은 3막의 전환점과 맞물린다. 이는 정체성, 가족, 희생이라는 보편적 주제를 탐구한다.',
+      '색보정은 차가운 팔레트 위에 포인트 컬러를 넣어 감정 곡선을 강조했다. 사운드 디자인은 공간감을 활용해 몰입을 유도한다.',
+      '편집 리듬은 장면의 긴장도를 조절하며, 적절한 롱테이크와 컷어웨이가 극적 에너지를 유지한다.',
+      '결말부의 상징 이미지는 재관람 가치를 높이며, 다양한 해석의 여지를 남긴다.'
+    ];
+    paragraphs.forEach(t=> longForm.append(el('p',{}, t)));
+    for(let i=0;i<6;i++) longForm.append(el('p',{}, '추가 더미 텍스트 — 스크롤 테스트용 문단입니다. 오래 스크롤하도록 페이지 길이를 늘립니다.'));
+    root.append(longForm);
+
+    detailWrap.innerHTML = '';
+    detailWrap.append(root);
+
+    // page_view 트래킹
+    track('page_view', {page_type:'movie_detail', item_id:d.id, item_name:d.title});
+
+    // 스크롤 트래킹 바인딩
+    bindScrollTracking();
+  }catch(e){
+    detailWrap.innerHTML = '<div class="empty">상세 정보를 불러오지 못했습니다.</div>';
+  }
+}
+
+// ====== Auth State & Router ======
+const AUTH_KEY = 'mf_logged_in';
+function isLoggedIn(){ return localStorage.getItem(AUTH_KEY)==='1'; }
+function setLoggedIn(v){ localStorage.setItem(AUTH_KEY, v?'1':'0'); updateAuthUI(); }
+
+function updateAuthUI(){
+  const btnLogin = document.getElementById('btnLogin');
+  const btnSignup = document.getElementById('btnSignup');
+  if(isLoggedIn()){
+    btnLogin.textContent = '로그아웃';
+    btnLogin.href = '#/logout';
+    btnSignup.style.display = 'none';
+  }else{
+    btnLogin.textContent = '로그인';
+    btnLogin.href = '#/login';
+    btnSignup.style.display = '';
+  }
+}
+
+function showInfo(msg){ infoMsg.textContent = msg; infoModal.showModal(); }
+
+function route(){
+  const hash = location.hash.replace('#','');
+  const auth = document.getElementById('auth');
+
+  if(hash.startsWith('/login')){
+    pageHome.style.display='none'; pageDetail.style.display='none'; auth.style.display='block';
+    document.getElementById('authSteps').style.display='none';
+    document.getElementById('authTitle').textContent='로그인';
+    document.getElementById('authContent').innerHTML = `
+      <div class="field"><label>이메일</label><input type="email" id="authEmail" placeholder="you@example.com"/></div>
+      <div class="field"><label>비밀번호</label><input type="password" id="authPw" placeholder="••••••••"/></div>
+      <div class="row" style="gap:10px;flex-wrap:wrap">
+        <button class="btn" id="authSubmit">확인</button>
+        <a class="btn flat" id="authSwitch" href="#/signup">회원가입으로</a>
+        <button class="btn ghost" id="guestTrailer">비회원 트레일러 보기</button>
+      </div>
+    `;
+    document.getElementById('authSubmit').onclick = ()=>{
+      alert('오늘도 좋은 하루 입니다!');
+      setLoggedIn(true);
+      location.hash = '/';
+    };
+    // 비회원 트레일러 보기 버튼 핸들러 추가
+    const guestBtn = document.getElementById('guestTrailer');
+    if (guestBtn) {
+      guestBtn.onclick = ()=>{
+        track('guest_trailer_click', { from: 'login' });
+        showInfo('아직 준비중입니다');
+        setTimeout(()=>{ location.hash = '/signup'; }, 900);
+      };
+    };
+    track('page_view', {page_type:'login'});
+  }else if(hash.startsWith('/logout')){
+    setLoggedIn(false);
+    showInfo('로그아웃 되었습니다!');
+    location.hash = '/';
+  }else if(hash.startsWith('/signup')){
+    pageHome.style.display='none'; pageDetail.style.display='none'; auth.style.display='block';
+    document.getElementById('authSteps').style.display='flex';
+    document.getElementById('authTitle').textContent='회원가입';
+    let step=1; const stepsEl = document.getElementById('authSteps'); const content = document.getElementById('authContent');
+    function mark(){
+      stepsEl.querySelector('#st1').classList.toggle('active', step===1);
+      stepsEl.querySelector('#st2').classList.toggle('active', step===2);
+      stepsEl.querySelector('#st3').classList.toggle('active', step===3);
+    }
+    function draw(){
+      mark();
+      if(step===1){
+        content.innerHTML = `
+          <div class="agreelist">
+            <label class="agree"><input type="checkbox" id="a1"/> (필수) 이용약관 동의</label>
+            <label class="agree"><input type="checkbox" id="a2"/> (필수) 개인정보 수집 및 이용 동의</label>
+            <label class="agree"><input type="checkbox" id="a3"/> (선택) 마케팅 정보 수신 동의</label>
+          </div>
+          <div class="row"><button class="btn" id="next1">다음</button><a class="btn flat" href="#/login">로그인으로</a></div>
+        `;
+        document.getElementById('next1').onclick = ()=>{
+          const a1=document.getElementById('a1').checked; const a2=document.getElementById('a2').checked;
+          if(!a1||!a2){ alert('필수 약관에 동의해 주세요.'); return; }
+          step=2; draw();
+        };
+      }else if(step===2){
+        content.innerHTML = `
+          <div class="field"><label>이메일</label><input type="email" id="sEmail" placeholder="you@example.com"/></div>
+          <div class="field"><label>비밀번호</label><input type="password" id="sPw" placeholder="8자 이상"/></div>
+          <div class="field"><label>이름</label><input type="text" id="sName" placeholder="홍길동"/></div>
+          <div class="field"><label>연락처(선택)</label><input type="tel" id="sPhone" placeholder="010-0000-0000"/></div>
+          <div class="row"><button class="btn" id="next2">가입하기</button><button class="btn flat" id="back2">이전</button></div>
+        `;
+        document.getElementById('back2').onclick = ()=>{ step=1; draw(); };
+        document.getElementById('next2').onclick = ()=>{
+          const em = document.getElementById('sEmail').value.trim();
+          const pw = document.getElementById('sPw').value.trim();
+          if(!em||!pw){ alert('이메일과 비밀번호를 입력해 주세요.'); return; }
+          step=3; draw();
+        };
+      }else{
+        content.innerHTML = `
+          <div class="empty">회원가입해 주셔서 고맙습니다! 🎉<br/>이제 로그인하여 MoodFlix를 이용해 보세요.</div>
+          <div class="row" style="margin-top:12px"><a class="btn" href="#/login">로그인 하러가기</a><a class="btn ghost" href="#/">홈으로</a></div>
+        `;
+      }
+    }
+    draw();
+    track('page_view', {page_type:'signup'});
+  }else if(hash.startsWith('/movie/')){
+    const id = hash.split('/')[2];
+    renderDetail(id);
+  }else{ // home
+    pageHome.style.display='block'; pageDetail.style.display='none'; auth.style.display='none';
+    track('page_view', {page_type:'home'});
+  }
+  updateAuthUI();
+}
+
+// ====== Events ======
+renderChips(null);
+document.getElementById('btnToday').onclick = today;
+document.getElementById('btnFav').onclick = ()=> alert('데모에서는 "찜" 목록 기능을 생략했습니다.');
+document.getElementById('btnSearch').onclick = doSearch;
+q.addEventListener('keydown', (e)=>{ if(e.key==='Enter') doSearch(); });
+closeDrawer.onclick = ()=> drawer.classList.remove('open');
+closeInfo.onclick = ()=> infoModal.close();
+
+// 초기 로드
+updateAuthUI();
+window.addEventListener('hashchange', route);
+route();
+(today)();
+
+// ====== 🧪 셀프 테스트 (콘솔 확인용) ======
+(function selfTests(){
+  try {
+    console.group('%cMoodFlix self-tests','color:#ff3158;font-weight:bold');
+    console.assert(typeof route === 'function', 'route() 함수가 있어야 합니다');
+    console.assert(document.getElementById('logoBtn'), '로고 요소가 있어야 합니다');
+    console.assert(document.getElementById('pagination'), '페이지네이션 컨테이너가 있어야 합니다');
+    console.assert(document.getElementById('btnLogin'), '로그인 버튼이 있어야 합니다');
+    console.assert(document.getElementById('btnSignup'), '회원가입 버튼이 있어야 합니다');
+    console.assert(typeof renderDetail === 'function', 'renderDetail() 함수가 있어야 합니다');
+    console.groupEnd();
+  } catch (e) {
+    console.error('Self-test 실패:', e);
+  }
+})();
+</script>
+</body>
+</html>
